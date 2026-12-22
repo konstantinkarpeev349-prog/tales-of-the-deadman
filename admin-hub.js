@@ -21,11 +21,59 @@ function closeContext(){wrap.hidden=true;userId=null;ticketId=null;lastFocus?.fo
 function showContext(){if(wrap.hidden)lastFocus=document.activeElement;wrap.hidden=false;context.focus()}
 function openModal({title,body,confirm='Подтвердить',danger=false,onConfirm}){modal.innerHTML=`<form class="hub-modal-card"><p class="eyebrow">Управление TODM</p><h2>${esc(title)}</h2>${body}<p class="hub-modal-error" role="alert"></p><div class="hub-modal-actions"><button type="button" class="hub-button" data-cancel>Отмена</button><button type="submit" class="hub-button ${danger?'danger':'primary'}">${esc(confirm)}</button></div></form>`;modal.hidden=false;const form=modal.querySelector('form');form.querySelector('[data-cancel]').onclick=()=>modal.hidden=true;form.onsubmit=async e=>{e.preventDefault();const submit=form.querySelector('[type="submit"]');submit.disabled=true;try{await onConfirm(new FormData(form));modal.hidden=true}catch(err){form.querySelector('.hub-modal-error').textContent=error(err)}finally{submit.disabled=false}};form.querySelector('input,textarea,select,button')?.focus()}
 function reasonField(){return '<label class="hub-field">Причина действия<textarea name="reason" minlength="5" maxlength="500" required placeholder="Не менее пяти символов"></textarea></label>'}
-function setSection(next){section=next;history.replaceState(null,'',`Admin.html?section=${encodeURIComponent(next)}`);document.querySelectorAll('[data-section]').forEach(button=>{const active=button.dataset.section===next;button.classList.toggle('active',active);button.setAttribute('aria-current',active?'page':'false')});closeContext();if(next==='users')loadUsers();else if(next==='tickets')loadTickets();else if(next==='system')renderSystem();else renderOverview()}
+function setSection(next){++request;section=next;history.replaceState(null,'',`Admin.html?section=${encodeURIComponent(next)}`);document.querySelectorAll('[data-section]').forEach(button=>{const active=button.dataset.section===next;button.classList.toggle('active',active);button.setAttribute('aria-current',active?'page':'false')});closeContext();if(next==='users')loadUsers();else if(next==='tickets')loadTickets();else if(next==='system')renderSystem();else renderOverview()}
 async function renderOverview(){const seq=++request;busy(work);try{const [all,audit]=await Promise.all([ticketList(),rpc('archive_staff_audit',{p_filter:'ALL',p_offset:0})]);if(seq!==request)return;tickets=all||[];const fresh=tickets.filter(t=>t.status==='new').length;work.innerHTML=`<div class="hub-heading"><div><p class="eyebrow">TODM / контрольный центр</p><h2>Обзор</h2><p class="hub-lead">Новые обращения и последние действия Архива.</p></div></div><div class="hub-stats"><div class="hub-stat"><strong>${fresh}</strong><span>новых обращений</span></div><div class="hub-stat"><strong>${tickets.length}</strong><span>обращений в доступной выборке</span></div></div><div class="hub-actions"><button class="hub-button primary" data-go="tickets">Открыть обращения</button><button class="hub-button" data-go="users">Найти пользователя</button></div><article class="hub-panel"><h3>Последние действия</h3>${events((audit||[]).slice(0,8))}</article>`;work.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>setSection(b.dataset.go))}catch(e){if(seq===request)failed(work,e)}}
 function events(rows){return rows?.length?rows.map(x=>`<div class="hub-event"><span><strong>${esc(x.action?.replaceAll('_',' ')||'Действие')}</strong><small>${esc(x.actor_name||'Система')} → ${esc(x.target_name||'—')}${x.reason?` · ${esc(x.reason)}`:''}</small></span><time>${date(x.created_at)}</time></div>`).join(''):'<p class="hub-muted">Записей пока нет.</p>'}
-async function loadUsers(){const seq=++request;busy(work);try{users=await rpc('admin_list_users',{p_search:search,p_offset:offset})||[];if(seq!==request)return;const ids=users.map(x=>x.user_id);if(ids.length){const [a,b,c]=await Promise.all([rpc('admin_chat_restrictions',{p_user_ids:ids}),rpc('admin_avatar_states',{p_user_ids:ids}),rpc('social_profiles',{p_user_ids:ids})]);if(seq!==request)return;const extra={};[...(a||[]),...(b||[]),...(c||[])].forEach(x=>Object.assign(extra[x.user_id]||(extra[x.user_id]={}),x));users.forEach(x=>Object.assign(x,extra[x.user_id]||{}))}renderUsers()}catch(e){if(seq===request)failed(work,e)}}
-function renderUsers(){work.innerHTML=`<div class="hub-heading"><div><p class="eyebrow">Личные дела</p><h2>Пользователи</h2><p class="hub-lead">Найдите человека и откройте его карточку.</p></div><form class="hub-search"><input name="q" value="${esc(search)}" maxlength="100" placeholder="Ник или почта" aria-label="Поиск пользователя"><button class="hub-button primary">Найти</button></form></div><div class="hub-list">${users.length?users.map(u=>`<button type="button" class="hub-row" data-user="${esc(u.user_id)}">${avatar(u)}<span><strong>${esc(u.display_name||'Без ника')}</strong><small>${esc(u.email)} · ${esc(names[u.selected_faction]||'Без фракции')}</small></span><span class="hub-chip">Архив ${level(u.archive_level)}</span><span class="hub-chip">${u.is_banned?'Заблокирован':u.is_todm_team?'TODM':'Активен'}</span></button>`).join(''):'<p class="hub-empty">Пользователи не найдены.</p>'}</div><div class="hub-pager"><button class="hub-button" data-prev ${offset?'':'disabled'}>← Назад</button><span>Страница ${offset/50+1}</span><button class="hub-button" data-next ${users.length<50?'disabled':''}>Далее →</button></div>`;work.querySelector('form').onsubmit=e=>{e.preventDefault();search=new FormData(e.currentTarget).get('q').trim();offset=0;loadUsers()};work.querySelectorAll('[data-user]').forEach(b=>b.onclick=()=>openUser(b.dataset.user));work.querySelector('[data-prev]').onclick=()=>{offset=Math.max(0,offset-50);loadUsers()};work.querySelector('[data-next]').onclick=()=>{offset+=50;loadUsers()}}
+let loadedSearch = '';
+async function loadUsers(targetOffset = offset) {
+  const seq = ++request;
+  const requestedSearch = search;
+  const previousOffset = offset;
+  busy(work);
+  try {
+    const rows = await rpc('admin_list_users', {
+      p_search: requestedSearch,
+      p_offset: Math.max(0, targetOffset)
+    }) || [];
+    if (seq !== request || section !== 'users') return;
+    // A full final page can enable Next even when there is no following page.
+    if (!rows.length && targetOffset > 0) {
+      flash('Это последняя страница списка.');
+      search = loadedSearch;
+      renderUsers();
+      work.querySelector('[data-next]').disabled = true;
+      return;
+    }
+    const ids = rows.map(user => user.user_id);
+    if (ids.length) {
+      const results = await Promise.allSettled([
+        rpc('admin_chat_restrictions', { p_user_ids: ids }),
+        rpc('admin_avatar_states', { p_user_ids: ids }),
+        rpc('social_profiles', { p_user_ids: ids })
+      ]);
+      if (seq !== request || section !== 'users') return;
+      const extra = {};
+      results.flatMap(result => result.status === 'fulfilled' ? result.value || [] : []).forEach(user => {
+        Object.assign(extra[user.user_id] || (extra[user.user_id] = {}), user);
+      });
+      rows.forEach(user => Object.assign(user, extra[user.user_id] || {}));
+      if (results.some(result => result.status === 'rejected')) {
+        flash('Некоторые дополнительные сведения пользователей недоступны.');
+      }
+    }
+    users = rows;
+    loadedSearch = requestedSearch;
+    offset = Math.max(0, targetOffset);
+    renderUsers();
+  } catch (e) {
+    if (seq !== request || section !== 'users') return;
+    offset = previousOffset;
+    search = loadedSearch;
+    renderUsers();
+    flash(error(e));
+  }
+}
+function renderUsers(){work.innerHTML=`<div class="hub-heading"><div><p class="eyebrow">Личные дела</p><h2>Пользователи</h2><p class="hub-lead">Найдите человека и откройте его карточку.</p></div><form class="hub-search"><input name="q" value="${esc(search)}" maxlength="100" placeholder="Ник или почта" aria-label="Поиск пользователя"><button class="hub-button primary">Найти</button></form></div><div class="hub-list">${users.length?users.map(u=>`<button type="button" class="hub-row" data-user="${esc(u.user_id)}">${avatar(u)}<span><strong>${esc(u.display_name||'Без ника')}</strong><small>${esc(u.email)} · ${esc(names[u.selected_faction]||'Без фракции')}</small></span><span class="hub-chip">Архив ${level(u.archive_level)}</span><span class="hub-chip">${u.is_banned?'Заблокирован':u.is_todm_team?'TODM':'Активен'}</span></button>`).join(''):'<p class="hub-empty">Пользователи не найдены.</p>'}</div><div class="hub-pager"><button class="hub-button" data-prev ${offset?'':'disabled'}>← Назад</button><span>Страница ${offset/50+1}</span><button class="hub-button" data-next ${users.length<50?'disabled':''}>Далее →</button></div>`;work.querySelector('form').onsubmit=e=>{e.preventDefault();search=new FormData(e.currentTarget).get('q').trim();loadUsers(0)};work.querySelectorAll('[data-user]').forEach(b=>b.onclick=()=>openUser(b.dataset.user));work.querySelector('[data-prev]').onclick=()=>{loadUsers(Math.max(0,offset-50))};work.querySelector('[data-next]').onclick=()=>{loadUsers(offset+50)}}
 async function openUser(id,nextTab='profile'){userId=id;ticketId=null;tab=nextTab;showContext();busy(context);try{detail=await rpc('archive_staff_user_detail',{p_user_id:id,p_ledger_limit:40});renderUser()}catch(e){failed(context,e)}}
 function renderUser(){const p=detail.profile||{},pr=detail.progress||{};context.innerHTML=`<div class="hub-context-head"><div><p class="eyebrow">Личное дело</p><h2>Пользователь</h2></div><button class="hub-button" data-close>Закрыть ×</button></div><div class="hub-profile">${avatar(p)}<span><strong>${esc(p.display_name||'Без ника')}</strong><small>${esc(p.email||'')}</small></span></div><div class="hub-profile-meta"><span class="hub-chip">Архив ${level(p.archive_level)}</span><span class="hub-chip">${Number(pr.points||0).toLocaleString('ru-RU')} ОА</span><span class="hub-chip">${esc(names[p.faction]||'Без фракции')}</span></div><nav class="hub-tabs" aria-label="Данные пользователя">${[['profile','Профиль'],['progress','Прогресс'],['rewards','Награды'],['moderation','Модерация'],['history','История']].map(([id,label])=>`<button type="button" data-tab="${id}" class="${tab===id?'active':''}">${label}</button>`).join('')}</nav><div data-tab-body></div>`;context.querySelector('[data-close]').onclick=closeContext;context.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;renderUser()});renderTab()}
 function renderTab(){const body=context.querySelector('[data-tab-body]');if(tab==='profile')renderProfile(body);else if(tab==='progress')renderProgress(body);else if(tab==='rewards')renderRewards(body);else if(tab==='moderation')renderModeration(body);else renderHistory(body)}

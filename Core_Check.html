@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,follow">
+  <title>Проверка ядра — локальный прототип TODM</title>
+  <link rel="stylesheet" href="info-pages.css">
+  <link rel="stylesheet" href="redesign-sections.css">
+  <script src="core-check.js" defer></script>
+</head>
+<body>
+  <main class="section"><div class="section-inner prose">
+    <a href="index.html">← На главную</a>
+    <p class="eyebrow">Добровольное наблюдение · 30 секунд</p>
+    <h1>Проверка ядра</h1>
+    <p>Локальный интерактивный прототип. Сравните условные показатели стабильности и резонанса. Шкалы служат демонстрацией взаимодействия, их значения не являются каноническими характеристиками.</p>
+    <p>Стабильность снижает резонанс.</p>
+    <button type="button" data-core-start>Начать наблюдение</button>
+    <p><label>Условная стабильность <input type="range" min="0" max="100" value="50" disabled data-core-stability></label></p>
+    <p><label>Условный резонанс <meter min="0" max="100" value="50" data-core-resonance></meter></label></p>
+    <p role="status" data-core-status>Начните, когда будете готовы.</p>
+    <div data-core-result hidden><h2>Открытое наблюдение</h2><p>Стабильность снижает резонанс. Резонанс не является третьим атрибутом ядра.</p><a href="Dokains.html">Читать открытое досье докаинов →</a></div>
+    <p><a href="Dokains.html">Перейти к открытому досье сразу</a></p>
+  </div></main>
+</body>
+</html>
