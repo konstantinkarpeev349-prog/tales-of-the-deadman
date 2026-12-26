@@ -16,7 +16,7 @@ const rpc=(name:string,body:unknown)=>api('/rest/v1/rpc/'+name,body);
 const uuid=(value:unknown)=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 Deno.serve(async req=>{
  if(env.get('COMMERCE_MODE')!=='test'||!origin||url.includes('wfivgzoiepldxddewvqf'))return answer({error:'Test payments disabled'},503);
- if(req.method==='OPTIONS')return answer(null);
+ if(req.method==='OPTIONS')return new Response(null,{status:204,headers});
  if(req.method!=='POST')return answer({error:'Forbidden'},403);
  if(providerMode&&new URL(req.url).pathname.endsWith('/webhook')){
   try{
@@ -27,13 +27,13 @@ Deno.serve(async req=>{
     if(refund.status!=='succeeded'||refund.test!==true)return answer({error:'Refund not verified'},400);
     const payment=await p.get(refund.payment_id);
     const list=await api('/rest/v1/commerce_orders?id=eq.'+encodeURIComponent(payment.metadata?.order_id||''));
-    const o=list[0];if(!o||refund.amount.currency!=='RUB'||refund.amount.value!==(o.amount/100).toFixed(2))return answer({error:'Refund mismatch'},400);
+    const o=list[0];if(!o||o.payment_mode!=='yookassa-test'||refund.amount.currency!=='RUB'||refund.amount.value!==(o.amount/100).toFixed(2))return answer({error:'Refund mismatch'},400);
     verifyPayment(payment,o);
     await rpc('commerce_payment',{p_order:o.id,p_provider:payment.id,p_amount:o.amount,p_currency:'RUB',p_status:'refunded'});
    }else if(['payment.succeeded','payment.canceled','payment.waiting_for_capture'].includes(body.event)){
     const payment=await p.get(body.object.id);
     if(!uuid(payment.metadata?.order_id))return answer({error:'Invalid payment'},400);
-    const list=await api('/rest/v1/commerce_orders?id=eq.'+payment.metadata.order_id);const o=list[0];if(!o)return answer({error:'Unknown order'},404);
+    const list=await api('/rest/v1/commerce_orders?id=eq.'+payment.metadata.order_id);const o=list[0];if(!o||o.payment_mode!=='yookassa-test')return answer({error:'Unknown order'},404);
     verifyPayment(payment,o);await rpc('commerce_payment',{p_order:o.id,p_provider:payment.id,p_amount:o.amount,p_currency:'RUB',p_status:payment.status});
    }
    return answer({ok:true});
@@ -44,12 +44,12 @@ Deno.serve(async req=>{
   const b=await req.json(); const token=req.headers.get('authorization')?.replace(/^Bearer /i,'');
   let user=null;
   if(token&&token!==env.get('SUPABASE_ANON_KEY')){try{user=await api('/auth/v1/user',undefined,token)}catch{return answer({error:'Authentication required'},401)}}
-  const bucket=user?.id||req.headers.get('x-real-ip')||'guest';
+  const bucket=user?.id||'guest';
   if(!await rpc('commerce_throttle',{p_bucket:bucket}))return answer({error:'Too many requests'},429);
   if(!uuid(b.requestId))return answer({error:'Invalid request'},400);
   if(b.action==='create'){
    if(b.productId!=null&&!uuid(b.productId)||!Number.isInteger(b.quantity)||b.productId==null&&!Number.isInteger(b.amount))return answer({error:'Invalid input'},400);
-   const order=await rpc('commerce_create',{p_user:user?.id||null,p_product:b.productId||null,p_amount:b.amount||0,p_quantity:b.quantity,p_anonymous:b.anonymous===true,p_request:b.requestId});
+   await rpc('commerce_expire_simulator',{});const order=await rpc('commerce_create_mode',{p_user:user?.id||null,p_product:b.productId||null,p_amount:b.amount||0,p_quantity:b.quantity,p_anonymous:b.anonymous===true,p_request:b.requestId,p_mode:providerMode?'yookassa-test':'simulator'});
    if(providerMode&&order.payment_status==='pending'){
     const p=provider();const payment=order.provider_id?verifyPayment(await p.get(order.provider_id),order):await p.create(order,origin+'/Commerce.html');
     await rpc('commerce_payment',{p_order:order.id,p_provider:payment.id,p_amount:order.amount,p_currency:'RUB',p_status:payment.status});
@@ -60,16 +60,16 @@ Deno.serve(async req=>{
   if(user){const active=await api('/rest/v1/account_access?user_id=eq.'+user.id+'&select=is_banned,is_author');if(!active[0]||active[0].is_banned)return answer({error:'Access denied'},403);
    if(b.action==='refund'&&active[0].is_author===true&&b.confirm===true&&uuid(b.orderId)){
     const list=await api('/rest/v1/commerce_orders?id=eq.'+b.orderId);const order=list[0];if(!order||order.payment_status!=='succeeded'||!order.provider_id)return answer({error:'Not found'},404);
-    if(providerMode){const p=provider();verifyPayment(await p.get(order.provider_id),order);const refund=await p.refund(order.provider_id,order.amount,order.id);return answer({id:order.id,status:refund.status,test:true});}
+    if(providerMode&&order.payment_mode==='yookassa-test'){const p=provider();verifyPayment(await p.get(order.provider_id),order);const refund=await p.refund(order.provider_id,order.amount,order.id);return answer({id:order.id,status:refund.status,test:true});}
     if(!order.provider_id.startsWith('test-'))return answer({error:'Not found'},404);
     const result=await rpc('commerce_payment',{p_order:order.id,p_provider:order.provider_id,p_amount:order.amount,p_currency:'RUB',p_status:'refunded'});return answer({id:result.id,status:result.payment_status,test:true});
    }}
   if(!uuid(b.orderId))return answer({error:'Invalid order'},400);
   const rows=await api('/rest/v1/commerce_orders?id=eq.'+b.orderId+'&request_id=eq.'+b.requestId);const o=rows[0];
-  if(!o||o.user_id!==(user?.id||null))return answer({error:'Not found'},404);
+  if(!o||o.user_id!==(user?.id||null)||o.payment_mode!==(providerMode?'yookassa-test':'simulator'))return answer({error:'Not found'},404);
   if(b.action==='status'&&providerMode&&o.provider_id&&o.payment_status==='pending'){const payment=verifyPayment(await provider().get(o.provider_id),o);await rpc('commerce_payment',{p_order:o.id,p_provider:payment.id,p_amount:o.amount,p_currency:'RUB',p_status:payment.status});return answer({id:o.id,amount:o.amount,status:payment.status,test:true});}
   if(b.action==='status')return answer({id:o.id,amount:o.amount,status:o.payment_status,test:true});
-  if(!providerMode&&(b.action==='complete'||b.action==='cancel')){
+  if(!providerMode&&(b.action==='complete'||b.action==='cancel')){ if(Date.parse(o.expires_at)<=Date.now()){await rpc('commerce_expire_simulator',{});return answer({error:'Reservation expired'},409)}
    const result=await rpc('commerce_payment',{p_order:o.id,p_provider:'test-'+o.id,p_amount:o.amount,p_currency:'RUB',p_status:b.action==='complete'?'succeeded':'canceled'});
    return answer({id:result.id,amount:result.amount,status:result.payment_status,test:true});
   }
