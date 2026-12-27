@@ -1,0 +1,6 @@
+(()=>{'use strict';const target=document.querySelector('[data-news-feed]');
+if(!target)return;
+const el=(tag,value)=>{const n=document.createElement(tag);if(value)n.textContent=value;return n};
+async function load(){try{const {data,error}=await TODMAuth.client.from('todm_news').select('id,title,summary,body,category,image,published_at').eq('published',true).lte('published_at',new Date().toISOString()).order('published_at',{ascending:false}).limit(12);if(error||!data?.length)return;const cards=data.map(row=>{const c=el('article'),copy=el('div');if(row.image&&/^images\/[a-z0-9_./ -]+\.(jpg|jpeg|png|webp)$/i.test(row.image)&&!row.image.includes('..')){const i=el('img');i.src=row.image;i.alt='';i.loading='lazy';c.append(i)}const meta=el('p',row.category+' · '+new Date(row.published_at).toLocaleDateString('ru-RU'));meta.className='eyebrow';copy.append(meta,el('h3',row.title),el('p',row.summary));if(row.body){const d=el('details');d.append(el('summary','Читать новость'),el('p',row.body));d.lastChild.style.whiteSpace='pre-wrap';copy.append(d)}c.append(copy);return c});target.prepend(...cards)}catch{}}
+if(window.TODMAuth)load();else addEventListener('todm-auth-ready',load,{once:true});
+})();

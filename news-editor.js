@@ -1,0 +1,17 @@
+(()=>{'use strict';
+const status=document.querySelector('#status'),form=document.querySelector('#news-form'),items=document.querySelector('#items');
+let account,selected=null,working=false;
+const say=s=>status.textContent=s;
+const el=(tag,text)=>{const n=document.createElement(tag);if(text)n.textContent=text;return n};
+const imageOk=s=>!s||(/^images\/[a-z0-9_./ -]+\.(jpg|jpeg|png|webp)$/i.test(s)&&!s.includes('..'));
+const query=()=>TODMAuth.client.from('todm_news');
+const action=(text,handler)=>{const b=el('button',text);b.type='button';b.onclick=()=>run(handler);return b};
+async function run(fn){if(working)return;working=true;for(const b of document.querySelectorAll('button'))b.disabled=true;try{await fn()}catch(e){say('Не удалось выполнить действие: '+(e.message||'ошибка'))}finally{working=false;for(const b of document.querySelectorAll('button'))b.disabled=false}}
+function reset(){selected=null;form.reset();document.querySelector('#editor-title').textContent='Новая публикация'}
+function edit(row){selected=row;for(const key of ['title','summary','body','category','image'])form.elements[key].value=row[key]||'';document.querySelector('#editor-title').textContent='Редактирование публикации';form.elements.title.focus()}
+async function load(){const {data,error}=await query().select('*').eq('author_id',account.user.id).order('published_at',{ascending:false});if(error)throw error;items.replaceChildren();if(!data.length)items.append(el('p','Публикаций пока нет.'));for(const row of data){const c=el('article');c.className='news-row';c.append(el('h3',row.title),el('p',row.published?'Опубликована':'Черновик'),action('Редактировать',()=>edit(row)));if(row.published)c.append(action('Снять с публикации',async()=>{const {error}=await query().update({published:false,updated_at:new Date().toISOString()}).eq('id',row.id);if(error)throw error;reset();await load();say('Новость снята с публикации.')}));c.append(action('Удалить',async()=>{if(!confirm('Удалить эту новость?'))return;const {error}=await query().delete().eq('id',row.id);if(error)throw error;reset();await load();say('Новость удалена.')}));items.append(c)}}
+async function init(){try{account=await TODMAuth.getAccount();if(!account.session){location.replace('Auth.html?next=AdminNews.html');return}if(!account.access?.is_author||account.access?.is_banned){say('Доступ только для автора TODM.');return}document.querySelector('#editor').hidden=false;await load();say('Редактор готов.')}catch(e){say('Не удалось открыть редактор. Повторите попытку.');}}
+form.onsubmit=e=>{e.preventDefault();const publish=e.submitter?.value==='publish';run(async()=>{const f=new FormData(form),image=String(f.get('image')).trim();if(!imageOk(image))throw Error('Недопустимый путь иллюстрации');const values={title:String(f.get('title')).trim(),summary:String(f.get('summary')).trim(),body:String(f.get('body')).trim(),category:f.get('category'),image:image||null,published:publish,published_at:publish&&selected?.published?selected.published_at:new Date().toISOString()};const result=selected?await query().update({...values,updated_at:new Date().toISOString()}).eq('id',selected.id):await query().insert(values);if(result.error)throw result.error;reset();await load();say(publish?'Новость опубликована.':'Черновик сохранён.')})};
+document.querySelector('#new').onclick=reset;
+if(window.TODMAuth)init();else addEventListener('todm-auth-ready',init,{once:true});
+})();
