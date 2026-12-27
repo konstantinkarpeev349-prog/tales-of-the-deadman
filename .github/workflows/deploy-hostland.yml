@@ -33,9 +33,25 @@ jobs:
           printf '%s\n' "$HOSTLAND_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
 
-      - name: Preview public website deployment
+      - name: Deploy public website over verified SSH
+        shell: bash
         run: |
-            rsync -avz \
+          set -euo pipefail
+          host=host1891168@ftp11.hostland.ru
+          destination=/home/host1891168/host1891168.hostland.pro/htdocs/www
+          options=(-i "$HOME/.ssh/id_ed25519" -o BatchMode=yes -o Ciphers=aes256-gcm@openssh.com -o StrictHostKeyChecking=yes)
+          ssh -V
+          rsync --version | sed -n '1,2p'
+          probe=$(mktemp)
+          if ssh "${options[@]}" -p 1024 "$host" /bin/true > "$probe"; then
+            echo "Noninteractive SSH stdout: $(wc -c < "$probe") bytes"
+          else
+            echo "Remote command invocation unavailable"
+          fi
+          rm -f "$probe"
+
+          # Keep the existing exclusions and destination. Never delete remote files.
+          if rsync -avz \
             --exclude='/.git/' \
             --exclude='/.github/' \
             --exclude='/supabase/' \
@@ -48,4 +64,47 @@ jobs:
             --exclude='*.sql' \
             --exclude='*.md' \
             -e "ssh -i ~/.ssh/id_ed25519 -p 1024 -o BatchMode=yes -o Ciphers=aes256-gcm@openssh.com -o StrictHostKeyChecking=yes" \
-            ./ host1891168@ftp11.hostland.ru:/home/host1891168/host1891168.hostland.pro/htdocs/www/
+            ./ "$host:$destination/"; then
+            exit 0
+          else
+            status=$?
+          fi
+          if [[ "$status" != 2 ]]; then
+            exit "$status"
+          fi
+
+          # SFTP uses an SSH subsystem rather than shell rsync protocol.
+          echo "Rsync protocol incompatibility; checking SFTP destination."
+          printf 'cd "%s"\npwd\n' "$destination" | sftp "${options[@]}" -P 1024 -b - "$host"
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"; rm -f "$stage.batch"' EXIT
+          rsync -a \
+            --exclude='/.git/' \
+            --exclude='/.github/' \
+            --exclude='/supabase/' \
+            --exclude='/tests/' \
+            --exclude='/docs/' \
+            --exclude='/.gitignore' \
+            --exclude='/.gitattributes' \
+            --exclude='.DS_Store' \
+            --exclude='/.env*' \
+            --exclude='*.sql' \
+            --exclude='*.md' \
+            ./ "$stage/"
+          # Upload only public files; create missing directories without deleting anything.
+          python3 - "$stage" "$destination" > "$stage.batch" <<'PY'
+          import pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          def quote(value):
+              return '"' + str(value).replace('\\', '\\\\').replace('"', '\\"') + '"'
+          print('cd ' + quote(sys.argv[2]))
+          for p in sorted(root.rglob('*')):
+              if p.is_dir():
+                  print('-mkdir ' + quote(p.relative_to(root).as_posix()))
+          files = sorted((p for p in root.rglob('*') if p.is_file()),
+                         key=lambda p: (p.suffix.lower() == '.html', p.as_posix()))
+          for p in files:
+              print('put ' + quote(p) + ' ' + quote(p.relative_to(root).as_posix()))
+          PY
+          sftp "${options[@]}" -P 1024 -b "$stage.batch" "$host"
+          rm -f "$stage.batch"
